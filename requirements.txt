@@ -1,0 +1,8 @@
+numpy
+SimpleITK
+pyyaml
+matplotlib
+pytest
+astra-toolbox==2.5.0
+# ASTRA (GPU) am besten per conda installieren:
+#   conda install -c astra-toolbox -c nvidia astra-toolbox
