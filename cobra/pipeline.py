@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .geometry import angular_quadrature_weights,angular_weights_deg, load_rtk_geometry, to_astra_vectors
+from .geometry import angular_quadrature_weights,load_rtk_geometry, to_astra_vectors
 from .io import CobraCase
 from .preprocess import bin_projections, displaced_detector_weights, extend_displaced_detector,inspect_duplicate_projections, to_line_integrals
 
@@ -80,10 +80,20 @@ def reconstruct_fdk(case: CobraCase, cfg: FDKConfig, raw=None):
     du_b, dv_b = du * cfg.proj_bin, dv * cfg.proj_bin
 
     if cfg.angular_weights:
-        # FDK nimmt gleichmäßige Winkelabstände an; ungleichmäßige (Gantry-Start/-Ende,
-        # Duplikate) werden hier über ein Gewicht pro Projektion korrigiert (linear, daher
-        # für beide Backends gleich anwendbar).
-        s_ang = angular_weights_deg(geo.gantry_deg[:n]) / (360.0 / n)
+        # Acquisition-order angular quadrature weights.
+        # angular_weights is in radians and sums to 2*pi.
+        # Normalize relative to uniform angular sampling so that
+        # the existing FDK normalization remains unchanged.
+        uniform_weight = 2.0 * np.pi / n
+        s_ang = angular_weights / uniform_weight
+
+        print("\nAngular weighting:")
+        print(f"  Uniform weight: {uniform_weight:.8f} rad")
+        print(f"  Weight sum:     {angular_weights.sum():.8f} rad")
+        print(f"  Scale min:      {s_ang.min():.6f}")
+        print(f"  Scale max:      {s_ang.max():.6f}")
+        print(f"  Scale mean:     {s_ang.mean():.6f}")
+
         p *= s_ang.astype(np.float32)[:, None, None]
 
     if cfg.displaced:
