@@ -97,8 +97,12 @@ def to_astra_vectors(
     angle_sign: float = 1.0,
     angle_offset_deg: float = 0.0,
     n: int | None = None,
+    u_shift: float = 0.0,
 ) -> np.ndarray:
-    """Erzeugt ASTRA-`cone_vec`-Vektoren [n, 12] (src, det, u, v) in mm."""
+    """Erzeugt ASTRA-`cone_vec`-Vektoren [n, 12] (src, det, u, v) in mm.
+
+    u_shift: Verschiebung der Detektormitte entlang +u (mm), z. B. nach Detektor-Erweiterung.
+    """
     n = geo.n if n is None else n
     a = np.deg2rad(angle_sign * geo.gantry_deg[:n] + angle_offset_deg)
     c, s, z = np.cos(a), np.sin(a), np.zeros(n)
@@ -109,5 +113,100 @@ def to_astra_vectors(
     sid, sdd = geo.sid[:n, None], geo.sdd[:n, None]
     src = sid * e_src + geo.src_off_x[:n, None] * e_u + geo.src_off_y[:n, None] * e_z
     iso_proj = (sid - sdd) * e_src
-    det = iso_proj - (offset_sign * geo.off_x[:n, None]) * e_u - (offset_sign * geo.off_y[:n, None]) * e_z
+    det = iso_proj - (offset_sign * geo.off_x[:n, None] - u_shift) * e_u - (offset_sign * geo.off_y[:n, None]) * e_z
     return np.concatenate([src, det, du * e_u, dv * e_z], axis=1)
+
+
+def angular_weights_deg(gantry_deg) -> np.ndarray:
+    """Winkelgewicht pro Projektion (Grad) = halber Abstand zu den beiden Nachbarwinkeln.
+
+    Zirkulär (Winkel mod 360), unabhängig von der Reihenfolge der Projektionen. Die Summe
+    ist 360 Grad, wenn der Kreis geschlossen abgedeckt ist. Dicht beieinander liegende
+    Winkel (Gantry steht noch, Duplikate) bekommen entsprechend wenig Gewicht.
+    """
+    a = np.mod(np.asarray(gantry_deg, dtype=np.float64), 360.0)
+    n = a.size
+    order = np.argsort(a, kind="stable")
+    s = a[order]
+    gaps = np.diff(np.concatenate([s, [s[0] + 360.0]]))  # gaps[i] = s[i+1] - s[i]
+    w_sorted = 0.5 * (gaps + np.roll(gaps, 1))
+    w = np.empty(n)
+    w[order] = w_sorted
+    return w
+
+def angular_quadrature_weights(angles_deg: np.ndarray):
+    """
+    Calculate periodic trapezoidal angular weights.
+
+    Input:
+        angles_deg: acquisition-order gantry angles [n], degrees.
+
+    Output:
+        weights: angular integration weights [n], radians.
+        diagnostics: angular sampling diagnostics.
+    """
+    angles = np.asarray(angles_deg, dtype=np.float64)
+
+    if angles.ndim != 1 or len(angles) < 3:
+        raise ValueError("Mindestens 3 Projektionswinkel erforderlich.")
+
+    if not np.all(np.isfinite(angles)):
+        raise ValueError("Ungültige Gantry-Winkel.")
+
+    beta = np.unwrap(np.deg2rad(angles))
+    increments = np.diff(beta)
+
+    nonzero = increments[np.abs(increments) > 1e-10]
+    if nonzero.size == 0:
+        raise ValueError("Keine Winkelbewegung erkannt.")
+
+    direction = 1.0 if np.median(nonzero) > 0 else -1.0
+    beta *= direction
+    increments = np.diff(beta)
+
+    if np.any(increments < -1e-7):
+        raise ValueError(
+            "Nicht monotone Winkelreihenfolge erkannt. "
+            "Akquisitionsreihenfolge und Geometrie prüfen."
+        )
+
+    # Kleine numerische negative Unterschiede auf null setzen.
+    increments = np.maximum(increments, 0.0)
+
+    coverage = beta[-1] - beta[0]
+    closing_gap = 2.0 * np.pi - coverage
+
+    if closing_gap < -1e-4:
+        raise ValueError(
+            f"Angular coverage exceeds 360 degrees: "
+            f"{np.rad2deg(coverage):.3f}"
+        )
+
+    closing_gap = max(closing_gap, 0.0)
+
+    # Periodische trapezoidale Gewichte.
+    previous = np.concatenate(([closing_gap], increments))
+    following = np.concatenate((increments, [closing_gap]))
+
+    weights = 0.5 * (previous + following)
+
+    # Duplicate angles erhalten zusammen nur ihr gemeinsames
+    # geometrisches Integrationsgewicht.
+    if not np.all(np.isfinite(weights)) or weights.sum() <= 0:
+        raise ValueError("Ungültige Winkelgewichte.")
+
+    diagnostics = {
+        "n_projections": len(angles),
+        "direction": int(direction),
+        "coverage_deg": float(np.rad2deg(coverage)),
+        "mean_increment_deg": float(np.rad2deg(np.mean(increments))),
+        "min_increment_deg": float(np.rad2deg(np.min(increments))),
+        "max_increment_deg": float(np.rad2deg(np.max(increments))),
+        "duplicate_angles": int(np.count_nonzero(increments < 1e-7)),
+        "irregular": bool(
+            np.std(increments) > np.deg2rad(0.01)
+            or np.any(increments < 1e-7)
+        ),
+    }
+
+    return weights.astype(np.float64), diagnostics

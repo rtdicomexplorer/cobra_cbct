@@ -12,6 +12,8 @@ def to_line_integrals(
     i0_percentile: float = 99.5,
     scale: float = 1.0,
     eps: float = 1.0,
+    dark: float = 0.0,
+    scatter_frac: float = 0.0,
 ) -> np.ndarray:
     """Rohdaten -> Linienintegrale p = -ln(I / I0).
 
@@ -20,12 +22,25 @@ def to_line_integrals(
 
     ACHTUNG: Ob die COBRA-Projektionen Intensitäten oder skalierte Linienintegrale sind,
     muss mit `inspect-proj` geprüft werden (Luft = Maximum -> Intensität).
+    dark: konstanter Offset, der vor dem Logarithmus von I (und I0) abgezogen wird.
+    scatter_frac: einfaches Streustrahlungsmodell: pro Projektion k wird S_k = scatter_frac * mean(I_k)
+        gleichmäßig über den Detektor von I UND I0 abgezogen (Streuung addiert sich auch in Luft).
+        Hebt vor allem stark geschwächte Strahlen an -> weniger Cupping, größere HU-Spreizung.
     """
     p = np.asarray(proj, dtype=np.float32)
     if mode == "line_integral":
         return p * np.float32(scale)
     if mode != "intensity":
         raise ValueError(f"unbekannter mode: {mode}")
+
+    # Sättigung: uint16-Pixel am Maximum sind abgeschnitten (Luft); sie bekommen unten p = 0,
+    # auch wenn ein größerer i0 vorgegeben wird (sonst fälschlich p = ln(i0/65535) > 0).
+    pa = np.asarray(proj)
+    sat_mask = (pa >= np.iinfo(pa.dtype).max) if pa.dtype.kind in "ui" else None
+
+    if dark:
+        # konstanter Dunkelwert (Detektor-Offset), der in den Rohdaten noch enthalten sein könnte
+        p = p - np.float32(dark)
 
     if i0 is None:
         if i0_mode == "global":
@@ -36,8 +51,15 @@ def to_line_integrals(
             i0 = np.percentile(p, i0_percentile, axis=0)[None]
         else:
             raise ValueError(f"unbekannter i0_mode: {i0_mode}")
+    if scatter_frac:
+        sk = np.float32(scatter_frac) * p.mean(axis=(1, 2), keepdims=True)
+        i0 = np.asarray(i0, dtype=np.float32) - sk
+        p = p - sk
     out = -np.log(np.maximum(p, eps) / np.maximum(i0, eps))
-    return np.maximum(out, 0.0).astype(np.float32)  # I > I0 (Rauschen) -> 0
+    out = np.maximum(out, 0.0).astype(np.float32)  # I > I0 (Rauschen) -> 0
+    if sat_mask is not None:
+        out[sat_mask] = 0.0
+    return out
 
 
 def bin_projections(p: np.ndarray, f: int) -> np.ndarray:
@@ -71,3 +93,47 @@ def displaced_detector_weights(n_u: int, du: float, u_iso) -> np.ndarray:
     sym = np.abs(t_hi + t_lo) < du
     w[sym] = 1.0
     return w.astype(np.float32)
+
+
+def extend_displaced_detector(p: np.ndarray, du: float, u_iso_mean: float):
+    """Erweitert den Half-Fan-Detektor auf der kurzen Seite mit Nullen, bis er um die
+    Isozentrums-Projektion symmetrisch ist.
+
+    Warum: Nach dem Gewichten ist die Rampen-gefilterte Projektion auch auf der abgeschnittenen
+    (kurzen) Seite ungleich 0 (der Rampenfilter ist nicht lokal) und wird für die exakte
+    Rekonstruktion außerhalb des Überlappzylinders gebraucht. Ohne Erweiterung fehlt dieser
+    Anteil -> Stufe bei r = Überlappradius.
+    Rückgabe: (erweitertes Array, delta_mm = Verschiebung der Detektormitte entlang +u).
+    """
+    P = int(round(2.0 * abs(u_iso_mean) / du))
+    if P < 1:
+        return p, 0.0
+    if u_iso_mean < 0:
+        return np.pad(p, ((0, 0), (0, 0), (P, 0))), -0.5 * P * du
+    return np.pad(p, ((0, 0), (0, 0), (0, P))), 0.5 * P * du
+
+def inspect_duplicate_projections(proj, angles_deg, angle_tol=1e-5):
+    """
+    Detect identical images and repeated angular positions.
+    Does not delete any projection.
+    """
+    proj = np.asarray(proj)
+    angles = np.asarray(angles_deg, dtype=np.float64)
+
+    result = {
+        "exact_duplicates": [],
+        "same_angle_different_image": [],
+    }
+
+    for i in range(1, len(angles)):
+        if abs(angles[i] - angles[i - 1]) <= angle_tol:
+            identical = np.array_equal(proj[i], proj[i - 1])
+
+            if identical:
+                result["exact_duplicates"].append((i - 1, i))
+            else:
+                result["same_angle_different_image"].append(
+                    (i - 1, i)
+                )
+
+    return result

@@ -106,6 +106,7 @@ def fdk_cpu(
     angle_offset_deg: float = 0.0,
     filter_type: str = "ram-lak",
     verbose: bool = True,
+    u_shift: float = 0.0,
 ) -> np.ndarray:
     """FDK auf der CPU. proj: [Winkel, v, u] Linienintegrale (ggf. schon Half-Fan-gewichtet).
 
@@ -122,7 +123,7 @@ def fdk_cpu(
     ang = np.deg2rad(angle_sign * geo.gantry_deg[:n] + angle_offset_deg)
     R = geo.sid[:n].astype(np.float64)
     D = geo.sdd[:n].astype(np.float64)
-    u_iso = offset_sign * geo.off_x[:n].astype(np.float64)
+    u_iso = offset_sign * geo.off_x[:n].astype(np.float64) - u_shift
     v_iso = offset_sign * geo.off_y[:n].astype(np.float64)
 
     # 1) Cosinus-Gewichtung + 2) Filter, projektionsweise (spart Speicher)

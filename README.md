@@ -79,3 +79,33 @@ Dateien: `geometry.py` (RTK-XML -> ASTRA-Vektoren), `preprocess.py`, `fdk_cpu.py
 4. **Iterativ**: SIRT/CGLS in ASTRA, dann TV-regularisiert (Rauschen), mit Half-Fan-Daten.
 5. Bewegungsrobustheit, Deep-Learning-Nachbearbeitung (z. B. Projektions- oder Bild-U-Net),
    Evaluation gegen `ct_def_masked.mha` (deformiertes Planungs-CT) im FOV.
+
+
+
+## Run the corrected full-resolution reconstruction
+- python -m cobra.cli fdk `
+    --case "daten\A\A002" `
+    --backend cpu `
+    --proj-bin 1 `
+    --vox-factor 1 `
+    --filter ram-lak `
+    --proj-mode intensity `
+    --i0-mode global `
+    --offset-sign -1 `
+    --angle-sign 1 `
+    --orient "1,1,0,0" `
+    --out "out\fdk_corrected.mha"
+### display the volume created
+-  python -m cobra.cli volume "out\fdk_corrected.mha" --out "out\fdk_visualization.png"
+
+### Compare the corrected reconstruction
+- python -m cobra.cli slices `
+    out\fdk_corrected.mha `
+    "daten\A\A002\cbct_rtk.mha" `
+    --mask "daten\A\A002\fov_cbct.mha" `
+    --out "out\corrected_vs_rtk.png"
+- python -m cobra.cli slices `
+    out\fdk_corrected.mha `
+    "daten\A\A002\ct_def_masked.mha" `
+    --mask "daten\A\A002\fov_cbct.mha" `
+    --out "out\corrected_vs_ct.png"

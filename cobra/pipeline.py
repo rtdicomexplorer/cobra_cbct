@@ -6,9 +6,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .geometry import load_rtk_geometry, to_astra_vectors
+from .geometry import angular_quadrature_weights,angular_weights_deg, load_rtk_geometry, to_astra_vectors
 from .io import CobraCase
-from .preprocess import bin_projections, displaced_detector_weights, to_line_integrals
+from .preprocess import bin_projections, displaced_detector_weights, extend_displaced_detector,inspect_duplicate_projections, to_line_integrals
 
 
 @dataclass
@@ -20,7 +20,11 @@ class FDKConfig:
     proj_mode: str = "intensity"     # intensity | line_integral
     i0_mode: str = "global"          # global | per_pixel
     i0_percentile: float = 99.5
+    dark: float = 0.0                # Dunkelwert-Offset der Intensitäten
+    scatter_frac: float = 0.0        # uniformes Streustrahlungs-Modell (siehe preprocess)
+    i0: float | None = None          # expliziter Luftwert I0 (None = Perzentil der Daten)
     line_integral_scale: float = 1.0
+    angular_weights: bool = True     # Winkelabstände berücksichtigen (ungleichmäßige Winkel)
     displaced: bool = True           # Redundanz-Gewichte für Half-Fan
     offset_sign: float = 1.0
     angle_sign: float = 1.0
@@ -40,19 +44,55 @@ def reconstruct_fdk(case: CobraCase, cfg: FDKConfig, raw=None):
 
     geo = load_rtk_geometry(case.geometry_path())
     n = min(geo.n, proj_raw.shape[0])
+
+    #check for duplicates and angular quadrature weights
+    duplicates = inspect_duplicate_projections(
+        proj_raw[:n],
+        geo.gantry_deg[:n],
+    )
+
+    print("\n ============================================")
+    print("\nProjection diagnostics:")
+    print("  Exact duplicates:", duplicates["exact_duplicates"])
+    print(
+        "  Same angle, different image:",
+        duplicates["same_angle_different_image"],
+    )
+    
+    angular_weights, angular_info = angular_quadrature_weights(
+        geo.gantry_deg[:n]
+    )
+    print("\n ============================================")
+    print("\nAngular diagnostics:")
+    for key, value in angular_info.items():
+        print(f"  {key}: {value}")
+
+    print("\n ============================================")
     if geo.n != proj_raw.shape[0]:
         warnings.warn(f"Geometrie hat {geo.n}, Stapel {proj_raw.shape[0]} Projektionen -> nutze {n}")
 
     p = to_line_integrals(
         proj_raw[:n], cfg.proj_mode, i0_mode=cfg.i0_mode,
-        i0_percentile=cfg.i0_percentile, scale=cfg.line_integral_scale,
+        i0_percentile=cfg.i0_percentile, scale=cfg.line_integral_scale, dark=cfg.dark,
+        scatter_frac=cfg.scatter_frac, i0=cfg.i0,
     )
     p = bin_projections(p, cfg.proj_bin)
     du_b, dv_b = du * cfg.proj_bin, dv * cfg.proj_bin
 
+    if cfg.angular_weights:
+        # FDK nimmt gleichmäßige Winkelabstände an; ungleichmäßige (Gantry-Start/-Ende,
+        # Duplikate) werden hier über ein Gewicht pro Projektion korrigiert (linear, daher
+        # für beide Backends gleich anwendbar).
+        s_ang = angular_weights_deg(geo.gantry_deg[:n]) / (360.0 / n)
+        p *= s_ang.astype(np.float32)[:, None, None]
+
     if cfg.displaced:
         w = displaced_detector_weights(p.shape[2], du_b, cfg.offset_sign * geo.off_x[:n])
         p *= w[:, None, :]
+        # Detektor auf der kurzen Seite erweitern (nötig für exakte Half-Fan-Rekonstruktion)
+        p, u_shift = extend_displaced_detector(p, du_b, float(np.mean(cfg.offset_sign * geo.off_x[:n])))
+    else:
+        u_shift = 0.0
 
     (nx, ny, nz), (sx, sy, sz), origin = case.volume_grid()
     f = cfg.vox_factor
@@ -62,11 +102,11 @@ def reconstruct_fdk(case: CobraCase, cfg: FDKConfig, raw=None):
         from .fdk_cpu import fdk_cpu
 
         mu = fdk_cpu(p, geo, du_b, dv_b, size, spacing, cfg.offset_sign, cfg.angle_sign,
-                     cfg.angle_offset_deg, cfg.filter_type)
+                     cfg.angle_offset_deg, cfg.filter_type, u_shift=u_shift)
     elif cfg.backend == "astra":
         from .fdk import fdk_astra
 
-        vec = to_astra_vectors(geo, du_b, dv_b, cfg.offset_sign, cfg.angle_sign, cfg.angle_offset_deg, n)
+        vec = to_astra_vectors(geo, du_b, dv_b, cfg.offset_sign, cfg.angle_sign, cfg.angle_offset_deg, n, u_shift)
         mu = fdk_astra(p, vec, size, spacing, cfg.filter_type, cfg.gpu)
     else:
         raise ValueError(f"unbekanntes Backend: {cfg.backend}")

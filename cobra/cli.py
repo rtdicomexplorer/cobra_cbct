@@ -15,7 +15,7 @@ import numpy as np
 
 from .geometry import first_projection_tags, load_rtk_geometry
 from .io import CobraCase, read_mha, write_volume
-from .metrics import downsample_mean, mu_to_hu, report
+from .metrics import center_rim_bias, downsample_mean, mu_to_hu, report
 from .orient import IDENTITY, apply_orientation, find_best_orientation, parse_orientation
 from .pipeline import FDKConfig, reconstruct_fdk
 
@@ -29,7 +29,13 @@ def _add_cfg_args(p):
     p.add_argument("--proj-mode", choices=["intensity", "line_integral"], default="intensity")
     p.add_argument("--i0-mode", choices=["global", "per_pixel"], default="global")
     p.add_argument("--i0-percentile", type=float, default=99.5)
+    p.add_argument("--dark", type=float, default=0.0, help="Dunkelwert-Offset, wird vor -ln von den Intensitäten abgezogen")
+    p.add_argument("--i0", type=float, default=None, help="expliziter Luftwert I0 (z. B. 80000; Standard: aus den Daten)")
+    p.add_argument("--scatter-frac", type=float, default=0.0, help="uniformes Scatter-Modell: S_k = frac * mean(I_k) (z. B. 0.05)")
+    p.add_argument("--hu-a", type=float, default=None, help="HU = a*mu + b (statt mu_water-Formel)")
+    p.add_argument("--hu-b", type=float, default=None)
     p.add_argument("--li-scale", type=float, default=1.0, help="Skalierung bei proj-mode=line_integral")
+    p.add_argument("--no-angular-weights", action="store_true", help="Winkelgewichtung (ungleichmäßige Winkel) abschalten")
     p.add_argument("--no-displaced", action="store_true", help="Half-Fan-Gewichte abschalten")
     p.add_argument("--offset-sign", type=float, default=1.0, choices=[1.0, -1.0])
     p.add_argument("--angle-sign", type=float, default=1.0, choices=[1.0, -1.0])
@@ -39,23 +45,32 @@ def _add_cfg_args(p):
     p.add_argument("--backend", choices=["cpu", "astra"], default="cpu", help="cpu = numba (Standard), astra = GPU")
 
 
+def _to_hu(mu, a):
+    if a.hu_a is not None:
+        return a.hu_a * mu + (a.hu_b or 0.0)
+    return mu_to_hu(mu, a.mu_water)
+
+
 def _cfg(a) -> FDKConfig:
     return FDKConfig(
         simulated=a.simulated, proj_bin=a.proj_bin, vox_factor=a.vox_factor,
         filter_type=a.filter_type, proj_mode=a.proj_mode, i0_mode=a.i0_mode,
-        i0_percentile=a.i0_percentile, line_integral_scale=a.li_scale,
-        displaced=not a.no_displaced, offset_sign=a.offset_sign, angle_sign=a.angle_sign,
+        i0_percentile=a.i0_percentile, dark=a.dark, scatter_frac=a.scatter_frac, i0=a.i0, line_integral_scale=a.li_scale,
+        displaced=not a.no_displaced, angular_weights=not a.no_angular_weights, offset_sign=a.offset_sign, angle_sign=a.angle_sign,
         angle_offset_deg=a.angle_offset, mu_water=a.mu_water, gpu=a.gpu, backend=a.backend,
     )
 
 
-def _load_ref(case: CobraCase, f: int):
+def _load_ref(case: CobraCase, f: int, ref_name: str = "cbct_rtk.mha", valid_above=None):
     ref = mask = None
-    if case.has("cbct_rtk.mha"):
-        ref = downsample_mean(read_mha(case.root / "cbct_rtk.mha")[0].astype(np.float32), f)
+    if case.has(ref_name):
+        ref = downsample_mean(read_mha(case.root / ref_name)[0].astype(np.float32), f)
     if case.has("fov_cbct.mha"):
         m = downsample_mean((read_mha(case.root / "fov_cbct.mha")[0] > 0).astype(np.float32), f)
         mask = m > 0.5
+    if ref is not None and valid_above is not None:
+        valid = ref > valid_above  # z. B. ct_def_masked: -1024 = außerhalb des CT-Bereichs
+        mask = valid if mask is None else (mask & valid)
     return ref, mask
 
 
@@ -72,6 +87,11 @@ def cmd_inspect_proj(a):
     print(f"min={proj.min()} max={proj.max()} mean={proj.mean():.1f}")
     print(f"Perzentile 0.1/1/50/99/99.9: {pc}")
     print(f"Anteil ==0: {(proj == 0).mean():.4f}   Anteil ==max: {(proj == proj.max()).mean():.4f}")
+    lo = int(proj.min() // 100 * 100)
+    cnt, _ = np.histogram(proj[:, ::2, ::2], bins=np.arange(lo, lo + 3100, 100))
+    print("Untere Werte (Dunkelwert-Check; scharfe Kante/Plateau nahe dem Minimum = Offset):")
+    print("  " + "  ".join(f"{lo + 100 * i}:{c}" for i, c in enumerate(cnt[:16])))
+    print(f"  Perzentile 0.001/0.01: {np.percentile(proj[:, ::2, ::2], [0.001, 0.01])}")
     print("Hinweis: Luft = Maximum -> Intensitäten (proj-mode=intensity); "
           "Luft ~ 0 und Patient hoch -> Linienintegrale (proj-mode=line_integral).")
 
@@ -96,8 +116,8 @@ def cmd_fdk(a):
     case = CobraCase(a.case)
     cfg = _cfg(a)
     mu, size, spacing, origin = reconstruct_fdk(case, cfg)
-    hu = mu_to_hu(mu, cfg.mu_water)
-    ref, mask = _load_ref(case, cfg.vox_factor)
+    hu = _to_hu(mu, a)
+    ref, mask = _load_ref(case, cfg.vox_factor, a.ref, a.ref_valid_above)
 
     if a.orient == "none":
         t = IDENTITY
@@ -115,7 +135,7 @@ def cmd_fdk(a):
     hu = np.ascontiguousarray(apply_orientation(hu, t))
 
     if ref is not None and hu.shape == ref.shape:
-        print("Vergleich mit cbct_rtk.mha:")
+        print(f"Vergleich mit {a.ref}:")
         for k, v in report(hu, ref, mask).items():
             print(f"  {k}: {v:.4f}")
 
@@ -147,6 +167,32 @@ def cmd_scan(a):
     print("Dann: fdk mit --offset-sign/--angle-sign/--orient wie oben (ohne --proj-bin/--vox-factor).")
 
 
+def cmd_sweep(a):
+    """Parameter-Sweep auf grobem Gitter: Metriken gegen Referenz je Wert."""
+    case = CobraCase(a.case)
+    ref, mask = _load_ref(case, a.vox_factor, a.ref, a.ref_valid_above)
+    if ref is None:
+        raise SystemExit(f"Referenz {a.ref} nicht gefunden")
+    raw = case.projections(a.simulated)
+    values = [float(v) for v in a.values.split(",")]
+    print(f"Sweep {a.param} (Referenz {a.ref}, Gitter Faktor {a.vox_factor}, Binning {a.proj_bin})")
+    print(f"{a.param:>12} {'NCC':>7} {'MAE_kal':>8} {'slope':>6} {'icpt':>7} {'Δ_Zentrum':>10} {'Δ_Rand':>8}")
+    for v in values:
+        setattr(a, a.param, v)
+        cfg = _cfg(a)
+        mu, size, spacing, _ = reconstruct_fdk(case, cfg, raw=raw)
+        hu = _to_hu(mu, a)
+        t = find_best_orientation(hu, ref, mask)[0] if a.orient == "auto" else parse_orientation(a.orient)
+        hu = np.ascontiguousarray(apply_orientation(hu, t))
+        r = report(hu, ref, mask)
+        cal = r["fit_slope"] * hu + r["fit_intercept"]
+        dc, dr = center_rim_bias(cal, ref, mask, spacing[:2])
+        print(f"{v:12g} {r['NCC']:7.4f} {r['MAE_HU_nach_Kalibrierung']:8.1f} "
+              f"{r['fit_slope']:6.3f} {r['fit_intercept']:7.1f} {dc:10.1f} {dr:8.1f}", flush=True)
+    print("Gut = hohe NCC, niedriger MAE_kal, Δ_Zentrum und Δ_Rand beide nahe 0 "
+          "(Δ = mittlere Abweichung in Gewebe nach linearer Kalibrierung).")
+
+
 def cmd_compare(a):
     x = read_mha(a.a)[0].astype(np.float32)
     y = read_mha(a.b)[0].astype(np.float32)
@@ -168,6 +214,9 @@ def cmd_slices(a):
     y, _ = read_mha(a.b)
     x, y = x.astype(np.float32), y.astype(np.float32)
     mask = (read_mha(a.mask)[0] > 0) if a.mask else None
+    if a.valid_above is not None:
+        valid = y > a.valid_above  # B ungültig <= Wert (CT: -1023)
+        mask = valid if mask is None else (mask & valid)
     if x.shape != y.shape:
         raise SystemExit(f"Formen verschieden: {x.shape} vs {y.shape}")
     if not a.no_cal:
@@ -235,6 +284,20 @@ def cmd_slices(a):
     print(f"Plot gespeichert: {out}")
 
 
+def cmd_volume(args):
+    from .volume_viewer import inspect_volume
+
+    slices = None
+    if args.z is not None or args.y is not None or args.x is not None:
+        slices = (args.z, args.y, args.x)
+
+    inspect_volume(
+        args.volume,
+        output=args.out,
+        slices=slices,
+    )
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -247,6 +310,8 @@ def main():
 
     p = sub.add_parser("fdk", help="FDK-Rekonstruktion")
     _add_cfg_args(p)
+    p.add_argument("--ref", default="cbct_rtk.mha", help="Referenz im Fall-Ordner (z. B. ct_def_masked.mha)")
+    p.add_argument("--ref-valid-above", type=float, default=None, help="Voxel der Referenz <= Wert sind ungültig (CT: -1023)")
     p.add_argument("--orient", default="auto", help="auto | none | 'transpose,flip_z,flip_y,flip_x' z.B. 0,1,0,0")
     p.add_argument("--out", default="out/fdk.mha")
     p.set_defaults(fn=cmd_fdk)
@@ -254,6 +319,15 @@ def main():
     p = sub.add_parser("scan", help="Konventionen (Vorzeichen) gegen cbct_rtk.mha testen")
     _add_cfg_args(p)
     p.set_defaults(fn=cmd_scan, proj_bin=4, vox_factor=2)
+
+    p = sub.add_parser("sweep", help="Parameter-Sweep (z. B. Dunkelwert) auf grobem Gitter")
+    _add_cfg_args(p)
+    p.add_argument("--param", choices=["dark", "i0_percentile", "scatter_frac", "i0"], default="dark")
+    p.add_argument("--values", required=True, help="kommagetrennt, z. B. 0,600,1000,1300")
+    p.add_argument("--ref", default="cbct_rtk.mha", help="Referenz im Fall-Ordner (z. B. ct_def_masked.mha)")
+    p.add_argument("--ref-valid-above", type=float, default=None, help="Voxel der Referenz <= Wert sind ungültig (CT: -1023)")
+    p.add_argument("--orient", default="auto")
+    p.set_defaults(fn=cmd_sweep, proj_bin=4, vox_factor=2)
 
     p = sub.add_parser("compare", help="Zwei Volumen vergleichen")
     p.add_argument("a"); p.add_argument("b"); p.add_argument("--mask")
@@ -268,8 +342,19 @@ def main():
     p.add_argument("--diff-range", type=float, default=200.0)
     p.add_argument("--r-step", type=float, default=10.0, help="Ringbreite in mm für das radiale Profil")
     p.add_argument("--no-cal", action="store_true", help="A nicht linear auf B kalibrieren")
+    p.add_argument("--valid-above", type=float, default=None, help="B-Voxel <= Wert ungültig (CT: -1023)")
     p.set_defaults(fn=cmd_slices)
-
+#volume parser
+    p = sub.add_parser(
+        "volume",
+        help="Inspect and visualize a MetaImage volume"
+    )
+    p.add_argument("volume", help="Path to .mha or .mhd file")
+    p.add_argument("--out", default=None, help="Optional PNG output")
+    p.add_argument("--z", type=int, default=None)
+    p.add_argument("--y", type=int, default=None)
+    p.add_argument("--x", type=int, default=None)
+    p.set_defaults(fn=cmd_volume)
     args = ap.parse_args()
     args.fn(args)
 

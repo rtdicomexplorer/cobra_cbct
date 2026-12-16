@@ -57,3 +57,23 @@ def report(rec: np.ndarray, ref: np.ndarray, mask=None) -> dict:
         "fit_intercept": icpt,
         "MAE_HU_nach_Kalibrierung": mae(cal, ref, mask),
     }
+
+
+def center_rim_bias(cal, ref, mask, spacing_xy, r_center=50.0, r_rim=(80.0, 140.0), tissue_min=-300.0):
+    """Mittlere Differenz (cal - ref) in Gewebe-Voxeln: Zentrum (r < r_center) vs. Randring.
+
+    Beide Werte ~ 0 -> kein Cupping/Shading. Gewebe = ref > tissue_min (Luft ausgeblendet).
+    """
+    nz, ny, nx = cal.shape
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    rr = np.hypot((yy - (ny - 1) / 2) * spacing_xy[1], (xx - (nx - 1) / 2) * spacing_xy[0])[None]
+    base = ref > tissue_min
+    if mask is not None:
+        base = base & mask
+    d = cal.astype(np.float64) - ref
+
+    def m(sel):
+        sel = sel & base
+        return float(d[sel].mean()) if sel.sum() > 100 else float("nan")
+
+    return m(rr < r_center), m((rr >= r_rim[0]) & (rr < r_rim[1]))
