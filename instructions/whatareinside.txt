@@ -1,0 +1,83 @@
+
+Stage 1 — Understand the data
+
+    Your current stage
+    Understand all files and their meaning.
+
+    Inspect projection dimensions and data types.
+
+    Understand the geometry XML.
+
+    Establish coordinate systems and units.
+
+Stage 2 — Understand the physics
+
+    Beer-Lambert law.
+
+    Attenuation coefficients.
+
+    Flat-field and dark-field correction.
+
+    Logarithmic transformation.
+
+    Scatter and noise.
+
+Stage 3 — Implement basic reconstruction
+
+    Understand filtered backprojection.
+
+    Understand FDK.
+
+    Reconstruct a simple phantom.
+
+    Reconstruct your first COBRA patient.
+
+Stage 4 — Understand reconstruction errors
+
+    Cupping artifacts.
+
+    Streak artifacts.
+
+    Noise.
+
+    Beam hardening.
+
+    Cone-beam artifacts.
+
+Stage 5 — Improve image quality
+
+    Scatter correction.
+
+    Denoising.
+
+    Iterative reconstruction.
+
+    Regularization.
+
+    Deep-learning-based reconstruction.
+
+Stage 6 — Evaluate clinically relevant quality
+
+    HU accuracy.
+
+    Soft-tissue contrast.
+
+    Geometric accuracy.
+
+    Comparison with planning CT.
+
+    Implications for dose calculation.
+
+
+how are represented the images:
+Scenario A: Projection images are already available as a stack
+
+We will load one projection, visualize it with Matplotlib and examine its intensity distribution.
+
+Scenario B: Projection images are stored individually
+
+We will load a few projections at different gantry angles and compare them.
+
+Scenario C: The files contain calibrated or preprocessed projections
+
+We will investigate what corrections have already been applied and whether the data can be used directly for reconstruction.

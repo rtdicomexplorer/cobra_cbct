@@ -225,3 +225,5 @@ __marimo__/
 daten/
 out/
 *.bak
+*.json
+*.png

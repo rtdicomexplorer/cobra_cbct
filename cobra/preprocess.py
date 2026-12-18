@@ -137,3 +137,45 @@ def inspect_duplicate_projections(proj, angles_deg, angle_tol=1e-5):
                 )
 
     return result
+
+
+def elekta_to_line_integrals(proj, i0: float) -> np.ndarray:
+    """
+    Elekta intensity correction.
+
+    Uses the acquisition-specific reference intensity I0.
+    Does not treat uint16 maximum values as zero or invalid.
+    """
+    if not np.isfinite(i0) or i0 <= 0:
+        raise ValueError(f"Invalid Elekta I0: {i0}")
+
+    p = np.asarray(proj, dtype=np.float32)
+
+    if not np.all(np.isfinite(p)):
+        raise ValueError("Projection data contain NaN or Inf.")
+
+    ratio = p / np.float32(i0)
+
+    # Lower bound for numerical stability.
+    ratio = np.maximum(ratio, np.float32(1.0 / 65535.0))
+
+    return (-np.log(ratio)).astype(np.float32)
+
+
+def simulated_to_line_integrals(proj) -> np.ndarray:
+    """
+    COBRA simulated projection conversion.
+
+    Uses the uint16 intensity reference 65535.
+    """
+    p = np.asarray(proj, dtype=np.float32)
+
+    if not np.all(np.isfinite(p)):
+        raise ValueError("Projection data contain NaN or Inf.")
+
+    ratio = p / np.float32(65535.0)
+
+    # Lower bound for numerical stability.
+    ratio = np.maximum(ratio, np.float32(1.0 / 65535.0))
+
+    return (-np.log(ratio)).astype(np.float32)

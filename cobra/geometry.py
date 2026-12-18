@@ -175,6 +175,12 @@ def angular_quadrature_weights(angles_deg: np.ndarray):
 
     coverage = beta[-1] - beta[0]
     closing_gap = 2.0 * np.pi - coverage
+    typical = float(np.median(increments[increments > 1e-7]))
+    if closing_gap > 5.0 * typical:
+        raise ValueError(
+            f"Kurzscan erkannt (Abdeckung {np.rad2deg(coverage):.1f}°, Schließungslücke "
+            f"{np.rad2deg(closing_gap):.1f}°). Parker-Gewichtung nötig, periodische Gewichte nicht gültig."
+        )
 
     if closing_gap < -1e-4:
         raise ValueError(

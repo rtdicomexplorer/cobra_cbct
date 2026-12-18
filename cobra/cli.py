@@ -30,6 +30,7 @@ def _add_cfg_args(p):
     p.add_argument("--i0-mode", choices=["global", "per_pixel"], default="global")
     p.add_argument("--i0-percentile", type=float, default=99.5)
     p.add_argument("--dark", type=float, default=0.0, help="Dunkelwert-Offset, wird vor -ln von den Intensitäten abgezogen")
+    p.add_argument("--curve", default=None, help="Korrekturkurve (JSON aus cli_calib fit-curve); setzt mu_water und i0")
     p.add_argument("--i0", type=float, default=None, help="expliziter Luftwert I0 (z. B. 80000; Standard: aus den Daten)")
     p.add_argument("--scatter-frac", type=float, default=0.0, help="uniformes Scatter-Modell: S_k = frac * mean(I_k) (z. B. 0.05)")
     p.add_argument("--hu-a", type=float, default=None, help="HU = a*mu + b (statt mu_water-Formel)")
@@ -52,10 +53,13 @@ def _to_hu(mu, a):
 
 
 def _cfg(a) -> FDKConfig:
+    from .curve import curve_from_args
+
+    curve = curve_from_args(a)
     return FDKConfig(
         simulated=a.simulated, proj_bin=a.proj_bin, vox_factor=a.vox_factor,
         filter_type=a.filter_type, proj_mode=a.proj_mode, i0_mode=a.i0_mode,
-        i0_percentile=a.i0_percentile, dark=a.dark, scatter_frac=a.scatter_frac, i0=a.i0, line_integral_scale=a.li_scale,
+        i0_percentile=a.i0_percentile, dark=a.dark, scatter_frac=a.scatter_frac, i0=a.i0, curve=curve, line_integral_scale=a.li_scale,
         displaced=not a.no_displaced, angular_weights=not a.no_angular_weights, offset_sign=a.offset_sign, angle_sign=a.angle_sign,
         angle_offset_deg=a.angle_offset, mu_water=a.mu_water, gpu=a.gpu, backend=a.backend,
     )
@@ -117,7 +121,12 @@ def cmd_fdk(a):
     cfg = _cfg(a)
     mu, size, spacing, origin = reconstruct_fdk(case, cfg)
     hu = _to_hu(mu, a)
+    hu = np.clip(hu, -1024.0, 3071.0)
     ref, mask = _load_ref(case, cfg.vox_factor, a.ref, a.ref_valid_above)
+
+    ref_img = None
+    if cfg.vox_factor == 1 and case.has(a.ref):
+        _, ref_img = read_mha(case.root / a.ref)
 
     if a.orient == "none":
         t = IDENTITY
@@ -141,7 +150,13 @@ def cmd_fdk(a):
 
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    write_volume(hu, out, spacing, origin)
+    write_volume(
+                    hu,
+                    out,
+                    spacing,
+                    origin,
+                    reference_img=ref_img,
+                )
     print(f"gespeichert: {out}")
 
 

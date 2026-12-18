@@ -34,13 +34,46 @@ def read_header(path):
     return tuple(r.GetSize()), tuple(r.GetSpacing()), tuple(r.GetOrigin())
 
 
-def write_volume(arr, path, spacing, origin, dtype=np.float32):
-    """Schreibt ein Volumen [z, y, x] als MHA (Direction = Identität)."""
+
+def write_volume(
+    arr,
+    path,
+    spacing=None,
+    origin=None,
+    dtype=np.float32,
+    reference_img=None,
+):
+    """Schreibt ein Volumen [z, y, x] als MHA.
+
+    Wenn reference_img angegeben ist, werden Size, Spacing,
+    Origin und Direction aus dem Referenzbild übernommen.
+    Das Array muss bereits in dessen Voxelindex-Orientierung vorliegen.
+    """
     sitk = _sitk()
-    img = sitk.GetImageFromArray(np.asarray(arr).astype(dtype))
-    img.SetSpacing(tuple(float(s) for s in spacing))
-    img.SetOrigin(tuple(float(o) for o in origin))
+    arr = np.asarray(arr, dtype=dtype)
+
+    img = sitk.GetImageFromArray(arr)
+
+    if reference_img is not None:
+        if img.GetSize() != reference_img.GetSize():
+            raise ValueError(
+                f"Arraygröße {img.GetSize()} stimmt nicht mit "
+                f"Referenzgröße {reference_img.GetSize()} überein."
+            )
+
+        img.CopyInformation(reference_img)
+
+    else:
+        if spacing is None or origin is None:
+            raise ValueError(
+                "Ohne reference_img müssen spacing und origin angegeben werden."
+            )
+
+        img.SetSpacing(tuple(float(s) for s in spacing))
+        img.SetOrigin(tuple(float(o) for o in origin))
+
     sitk.WriteImage(img, str(path), useCompression=True)
+
 
 
 @dataclass
