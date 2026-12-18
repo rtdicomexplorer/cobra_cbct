@@ -94,7 +94,7 @@ Dateien: `geometry.py` (RTK-XML -> ASTRA-Vektoren), `preprocess.py`, `fdk_cpu.py
     --offset-sign -1 `
     --angle-sign 1 `
     --orient "1,1,0,0" `
-    --out "out\fdk_corrected.mha"
+    --out "out\fdk_cpu_.mha"
 ### display the volume created
 -  python -m cobra.cli volume "out\fdk_corrected.mha" --out "out\fdk_visualization.png"
 

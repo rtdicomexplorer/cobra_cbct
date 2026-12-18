@@ -86,8 +86,9 @@ def reconstruct_fdk(case: CobraCase, cfg: FDKConfig, raw=None):
         else case.projections(cfg.simulated)
     )
 
+    #detector u and detector v spacing in mm
     du, dv = pimg.GetSpacing()[:2]
-
+    #geometry object from RTK geometry file
     geo = load_rtk_geometry(case.geometry_path())
     n = min(geo.n, proj_raw.shape[0])
 
@@ -184,6 +185,8 @@ def reconstruct_fdk(case: CobraCase, cfg: FDKConfig, raw=None):
 
     # ---------------------------------------------------------
     # 5. Projection binning
+    # Il parametro proj_bin permette di ridurre la risoluzione delle proiezioni per ridurre i tempi di calcolo
+    # proj_bin = 1 Non viene effettuato alcun downsampling
     # ---------------------------------------------------------
     if cfg.curve is not None:
         from .curve import apply_curve
@@ -196,7 +199,11 @@ def reconstruct_fdk(case: CobraCase, cfg: FDKConfig, raw=None):
 
     # ---------------------------------------------------------
     # 6. Angular weighting
+    # Le proiezioni non sono necessariamente equidistanti in termini angolari.
+    # La formula FDK richiede un'integrazione rispetto all'angolo:  f(r)=∫ g(r,β)dβ  [0-2π ]
+    # Per questo il codice calcola un peso per ogni proiezione.
     # ---------------------------------------------------------
+
     if cfg.angular_weights:
 
         uniform_weight = 2.0 * np.pi / n
@@ -215,9 +222,11 @@ def reconstruct_fdk(case: CobraCase, cfg: FDKConfig, raw=None):
 
     # ---------------------------------------------------------
     # 7. Displaced detector weighting
+    # Il detector non è centrato sull'asse di rotazione: è traslato lateralmente.
+    # Il codice applica due operazioni.
     # ---------------------------------------------------------
     if cfg.displaced:
-
+        # 1- Displaced detector weighting
         w = displaced_detector_weights(
             p.shape[2],
             du_b,
@@ -225,7 +234,8 @@ def reconstruct_fdk(case: CobraCase, cfg: FDKConfig, raw=None):
         )
 
         p *= w[:, None, :]
-
+        # 2- Estensione del detector
+        # Un punto fondamentale: il segno dell'offset viene utilizzato sia nel preprocessing Half-Fan sia nella ricostruzione.
         p, u_shift = extend_displaced_detector(
             p,
             du_b,
@@ -241,6 +251,8 @@ def reconstruct_fdk(case: CobraCase, cfg: FDKConfig, raw=None):
 
     # ---------------------------------------------------------
     # 8. Reconstruction volume geometry
+    # Il codice recupera le dimensioni originali:
+    # il volume conserva la risoluzione originale con vox_factor =1;  con vox_factor=2 si ottiene invece un volume dimezzato su ciascun asse, con voxel da 2 mm.
     # ---------------------------------------------------------
     (nx, ny, nz), (sx, sy, sz), origin = case.volume_grid()
 
@@ -263,6 +275,12 @@ def reconstruct_fdk(case: CobraCase, cfg: FDKConfig, raw=None):
     # ---------------------------------------------------------
     if cfg.backend == "cpu":
 
+        # -Cosine weighting.
+        # Filtro Ram-Lak tramite FFT NumPy.
+        # Backprojection accelerata con Numba.
+        # Interpolazione bilineare sul detector.
+
+
         from .fdk_cpu import fdk_cpu
 
         mu = fdk_cpu(
@@ -280,6 +298,9 @@ def reconstruct_fdk(case: CobraCase, cfg: FDKConfig, raw=None):
         )
 
     elif cfg.backend == "astra":
+        # - Geometria cone_vec.
+        #- Algoritmo FDK_CUDA.
+        #-Ricostruzione tramite CUDA.
 
         from .fdk import fdk_astra
 
@@ -316,4 +337,8 @@ def reconstruct_fdk(case: CobraCase, cfg: FDKConfig, raw=None):
         for o, s in zip(origin, (sx, sy, sz))
     )
 
+    # mu: volume ricostruito in coefficienti di attenuazione.
+    # size: dimensioni XYZ.
+    # spacing: dimensioni fisiche dei voxels XYZ.
+    # out_origin: origine del volume ricostruito.
     return mu, size, spacing, out_origin
